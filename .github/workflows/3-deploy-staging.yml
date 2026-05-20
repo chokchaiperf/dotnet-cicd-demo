@@ -1,0 +1,161 @@
+# ══════════════════════════════════════════════════════════════════
+# 3. APP DISTRIBUTE — STAGING
+# ══════════════════════════════════════════════════════════════════
+# Trigger  : push tag  "stg-v*"  (e.g. stg-v1.1.0-rc1)
+#            or manual workflow_dispatch
+# Steps    :
+#   a) Prepare to Staging  (build with stg-v tag)
+#   b) CI/CD (staging Env) — build Release artifact
+#   c) Firebase (prod)     — simulate distribute to testers
+#   d) Test app (tester)   — notify tester group
+# ══════════════════════════════════════════════════════════════════
+
+name: "3 · Deploy · Staging"
+
+on:
+  push:
+    tags:
+      - "stg-v*"
+  workflow_dispatch:
+    inputs:
+      version_tag:
+        description: "Staging version tag (e.g. stg-v1.1.0-rc1)"
+        required: true
+        default: "stg-v1.1.0-rc1"
+
+jobs:
+  # ── a) Prepare to Staging ──────────────────────────────────────
+  prepare-staging:
+    name: "Prepare · Staging (stg-v*)"
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve version tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.version_tag }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Building for tag: $TAG"
+
+      - name: Print preparation summary
+        run: |
+          echo "══════════════════════════════════════"
+          echo "  PREPARE TO STAGING"
+          echo "  Tag    : ${{ steps.tag.outputs.version }}"
+          echo "  Branch : ${{ github.ref_name }}"
+          echo "  SHA    : ${{ github.sha }}"
+          echo "══════════════════════════════════════"
+
+  # ── b) CI/CD (staging Env) ─────────────────────────────────────
+  build-staging:
+    name: "CI/CD · Staging Env"
+    needs: prepare-staging
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Restore
+        run: dotnet restore src/DemoApp/DemoApp.csproj
+
+      - name: Build (Staging)
+        run: |
+          dotnet build src/DemoApp/DemoApp.csproj \
+            --configuration Release \
+            --no-restore \
+            -p:Version="${{ needs.prepare-staging.outputs.version }}"
+
+      - name: Publish (Staging)
+        run: |
+          dotnet publish src/DemoApp/DemoApp.csproj \
+            --configuration Release \
+            --output ./publish/staging \
+            -p:Version="${{ needs.prepare-staging.outputs.version }}"
+        env:
+          APP_ENV: staging
+
+      - name: Run smoke test
+        run: dotnet ./publish/staging/DemoApp.dll
+        env:
+          APP_ENV: staging
+
+      - name: Upload staging artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: staging-${{ needs.prepare-staging.outputs.version }}
+          path: publish/staging/
+          retention-days: 14
+
+  # ── c) Firebase (prod) — App Distribution ─────────────────────
+  firebase-distribute-staging:
+    name: "Firebase (prod) · Distribute Staging"
+    needs: [prepare-staging, build-staging]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download staging artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: staging-${{ needs.prepare-staging.outputs.version }}
+          path: publish/staging
+
+      - name: Simulate Firebase App Distribution (prod track)
+        run: |
+          echo "══════════════════════════════════════════════"
+          echo "  [SIMULATE] Firebase App Distribution"
+          echo "  App     : DemoApp"
+          echo "  Track   : staging (prod Firebase project)"
+          echo "  Version : ${{ needs.prepare-staging.outputs.version }}"
+          echo "  Status  : ✓ Uploaded to Firebase (prod)"
+          echo ""
+          echo "  Real command would be:"
+          echo "  firebase appdistribution:distribute ./publish/staging/DemoApp.dll \\"
+          echo "    --app \$FIREBASE_APP_ID \\"
+          echo "    --groups staging-testers \\"
+          echo "    --release-notes 'Version ${{ needs.prepare-staging.outputs.version }}'"
+          echo "══════════════════════════════════════════════"
+
+  # ── d) Notify testers ─────────────────────────────────────────
+  notify-testers:
+    name: "Test app · Notify Testers"
+    needs: [prepare-staging, firebase-distribute-staging]
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Simulate tester notification
+        run: |
+          echo "══════════════════════════════════════════════"
+          echo "  [SIMULATE] Tester Notification"
+          echo "  Version : ${{ needs.prepare-staging.outputs.version }}"
+          echo "  Group   : staging-testers"
+          echo "  Channel : Firebase App Distribution email"
+          echo "  Status  : ✓ Testers notified"
+          echo ""
+          echo "  (Firebase automatically sends install links"
+          echo "   to the 'staging-testers' group via email)"
+          echo "══════════════════════════════════════════════"
+
+      - name: Summary
+        run: |
+          echo "### ✅ Staging Deploy Complete" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Field   | Value |" >> $GITHUB_STEP_SUMMARY
+          echo "|---------|-------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Version | \`${{ needs.prepare-staging.outputs.version }}\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Track   | Staging (Firebase prod) |" >> $GITHUB_STEP_SUMMARY
+          echo "| Testers | Notified ✓ |" >> $GITHUB_STEP_SUMMARY

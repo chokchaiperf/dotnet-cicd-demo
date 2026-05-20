@@ -1,0 +1,80 @@
+# ══════════════════════════════════════════════════════════════════
+# 1. DEVELOPMENT PROCESS
+# ══════════════════════════════════════════════════════════════════
+# Trigger : push to any "feature/**" branch  (Dev Ring)
+# Steps   : Build (Dev Env) → Simulate Dev Distribute (Firebase Dev)
+# ══════════════════════════════════════════════════════════════════
+
+name: "1 · Dev CI"
+
+on:
+  push:
+    branches:
+      - "feature/**"
+
+jobs:
+  # ── Dev Ring → Build (CI/CD Dev Env) ──────────────────────────
+  build-dev:
+    name: "Build · Dev Env"
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore src/DemoApp/DemoApp.csproj
+
+      - name: Build
+        run: |
+          dotnet build src/DemoApp/DemoApp.csproj \
+            --configuration Debug \
+            --no-restore \
+            -p:APP_ENV=dev
+
+      - name: Run app (smoke test)
+        run: |
+          dotnet run --project src/DemoApp/DemoApp.csproj \
+            --configuration Debug \
+            --no-build
+        env:
+          APP_ENV: dev
+
+      - name: Upload dev artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dev-build-${{ github.sha }}
+          path: src/DemoApp/bin/Debug/
+          retention-days: 3
+
+  # ── Dev Distribute (Firebase Dev — simulated) ─────────────────
+  dev-distribute:
+    name: "Dev Distribute · Firebase Dev (simulated)"
+    needs: build-dev
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download dev artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dev-build-${{ github.sha }}
+
+      - name: Simulate Firebase App Distribution (Dev)
+        run: |
+          echo "──────────────────────────────────────"
+          echo "  [SIMULATE] Firebase App Distribution"
+          echo "  App   : DemoApp"
+          echo "  Track : dev"
+          echo "  Branch: ${{ github.ref_name }}"
+          echo "  SHA   : ${{ github.sha }}"
+          echo "  Status: ✓ Uploaded to Dev Distribute"
+          echo "──────────────────────────────────────"
+          echo "  (In a real project, use:"
+          echo "   firebase appdistribution:distribute <APK/IPA>"
+          echo "   --app \$FIREBASE_APP_ID --groups dev-testers)"
+          echo "──────────────────────────────────────"

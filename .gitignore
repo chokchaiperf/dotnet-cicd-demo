@@ -1,0 +1,22 @@
+## .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+publish/
+
+## Node (Changesets)
+node_modules/
+npm-debug.log*
+
+## OS
+.DS_Store
+Thumbs.db
+
+## Secrets (never commit)
+*.pfx
+*.p12
+*.keystore
+google-services.json
+GoogleService-Info.plist

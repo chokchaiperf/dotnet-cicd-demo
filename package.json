@@ -1,0 +1,14 @@
+{
+  "name": "dotnet-cicd-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Versioning config for dotnet-cicd-demo using Changesets",
+  "scripts": {
+    "changeset": "changeset",
+    "version": "changeset version",
+    "release": "changeset tag"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^2.27.1"
+  }
+}

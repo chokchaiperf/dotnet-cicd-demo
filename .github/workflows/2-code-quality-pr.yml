@@ -1,0 +1,171 @@
+# ══════════════════════════════════════════════════════════════════
+# 2. CODE QUALITY PROCESS
+# ══════════════════════════════════════════════════════════════════
+# Trigger  : pull_request opened/updated targeting "main"
+# Steps    :
+#   a) Build (Tester Env)
+#   b) Changesets auto-versioning → open "Version PR" if changesets found
+#   c) Tester/QA review gate (branch protection required approvals)
+#   d) On merge: patch <Version> in .csproj, delete feature branch
+# ══════════════════════════════════════════════════════════════════
+
+name: "2 · Code Quality (PR)"
+
+on:
+  pull_request:
+    branches:
+      - main
+  # Also run the version-bump job when the Version PR itself is merged
+  push:
+    branches:
+      - main
+
+jobs:
+  # ── a) Build & Tester Env ──────────────────────────────────────
+  build-tester:
+    name: "Build · Tester Env"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "9.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore src/DemoApp/DemoApp.csproj
+
+      - name: Build (Tester Env)
+        run: |
+          dotnet build src/DemoApp/DemoApp.csproj \
+            --configuration Release \
+            --no-restore
+        env:
+          APP_ENV: tester
+
+      - name: Run smoke test
+        run: |
+          dotnet run --project src/DemoApp/DemoApp.csproj \
+            --configuration Release \
+            --no-build
+        env:
+          APP_ENV: tester
+
+      - name: Upload tester artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tester-build-${{ github.sha }}
+          path: src/DemoApp/bin/Release/
+          retention-days: 7
+
+  # ── b) Changesets → open Version PR ───────────────────────────
+  changesets:
+    name: "Changesets · Auto Versioning"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # Full history needed for changesets to read previous tags
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Setup Node (for Changesets CLI)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+
+      - name: Install Changesets CLI
+        run: npm ci
+
+      - name: Create Version PR (if changesets exist)
+        id: changesets
+        uses: changesets/action@v1
+        with:
+          # This script runs when the Version PR is merged
+          version: npm run version
+          # Commit message for version bump commit
+          commit: "chore: version bump [skip ci]"
+          title: "chore: version packages"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── c) Patch .csproj Version after Changesets bump ────────────
+  patch-csproj-version:
+    name: "Patch DemoApp.csproj <Version>"
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: changesets
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Read version from package.json
+        id: ver
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Detected version: $VERSION"
+
+      - name: Patch <Version> in DemoApp.csproj
+        run: |
+          VERSION="${{ steps.ver.outputs.version }}"
+          sed -i "s|<Version>.*</Version>|<Version>${VERSION}</Version>|g" \
+            src/DemoApp/DemoApp.csproj
+          sed -i "s|<AssemblyVersion>.*</AssemblyVersion>|<AssemblyVersion>${VERSION}.0</AssemblyVersion>|g" \
+            src/DemoApp/DemoApp.csproj
+          sed -i "s|<FileVersion>.*</FileVersion>|<FileVersion>${VERSION}.0</FileVersion>|g" \
+            src/DemoApp/DemoApp.csproj
+          echo "Patched DemoApp.csproj to version $VERSION"
+          grep -E "<Version>|<AssemblyVersion>|<FileVersion>" src/DemoApp/DemoApp.csproj
+
+      - name: Commit version patch
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add src/DemoApp/DemoApp.csproj
+          git diff --cached --quiet || \
+            git commit -m "chore: sync .csproj version to ${{ steps.ver.outputs.version }} [skip ci]"
+          git push
+
+  # ── d) Delete merged feature branch ───────────────────────────
+  cleanup-feature-branch:
+    name: "Cleanup · Delete Feature Branch"
+    # Runs when a PR is closed (merged or declined)
+    if: github.event_name == 'pull_request' && github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Delete feature branch
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const branch = context.payload.pull_request.head.ref;
+            if (branch.startsWith('feature/')) {
+              await github.rest.git.deleteRef({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                ref: `heads/${branch}`,
+              });
+              console.log(`✓ Deleted branch: ${branch}`);
+            } else {
+              console.log(`Skipped non-feature branch: ${branch}`);
+            }
